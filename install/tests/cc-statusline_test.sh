@@ -432,6 +432,69 @@ echo "{\"model\":{\"id\":\"$STALE_MODEL\"},\"transcript_path\":\"$transcript\"}"
 sleep 0.5
 check "WEAVE_STATUSLINE_UPDATE=0 writes no stamps" "$(count_stamps "$c/cache")" 0
 
+# ---------- pinned-ref integrity gate ----------
+#
+# Auto-update must keep working when the download matches the stamped hash,
+# refuse a tampered body, and leave the installed copy alone on network failure.
+
+normalized_helper_sha256() { # normalized_helper_sha256 <file>
+  awk '
+    /^WEAVE_SELF_SHA256=/ { print "WEAVE_SELF_SHA256="; next }
+    /^# >>> weave-command-integrity >>>$/ {
+      print
+      print "# <<< weave-command-integrity <<<"
+      skip = 1
+      next
+    }
+    skip && /^# <<< weave-command-integrity <<<$/ { skip = 0; next }
+    skip { next }
+    { print }
+  ' "$1" | sha256sum | awk '{print $1}'
+}
+
+set_self_sha256() { # set_self_sha256 <script> <hash>
+  sed -i "s/^WEAVE_SELF_SHA256=.*/WEAVE_SELF_SHA256=\"$2\"/" "$1"
+}
+
+# Verified update succeeds: a stale install refreshes to the matching upstream.
+c="$work/int1"; mkdir -p "$c/cache"; make_installed "$c/cc.sh" stale
+good_hash="$(normalized_helper_sha256 "$upstream")"
+set_self_sha256 "$c/cc.sh" "$good_hash"
+before_miss="$(grep -c "\"$STALE_MODEL\":" "$c/cc.sh" || true)"
+echo "{\"model\":{\"id\":\"$STALE_MODEL\"},\"transcript_path\":\"$transcript\"}" \
+  | XDG_CACHE_HOME="$c/cache" WEAVE_STATUSLINE_URL="file://$upstream" \
+    bash "$c/cc.sh" >/dev/null 2>&1
+if wait_for 20 grep -q "\"$STALE_MODEL\":" "$c/cc.sh"; then
+  ok "verified statusline update replaces a stale copy"
+else
+  no "verified statusline update replaces a stale copy" "price entries restored" "still missing ($before_miss)"
+fi
+
+# Hash mismatch is refused: keep the old script and log a warning.
+c="$work/int2"; mkdir -p "$c/cache"; make_installed "$c/cc.sh" stale
+set_self_sha256 "$c/cc.sh" "deadbeefdeadbeefdeadbeefdeadbeefdeadbeefdeadbeefdeadbeefdeadbeef"
+before="$(cat "$c/cc.sh")"
+echo "{\"model\":{\"id\":\"$STALE_MODEL\"},\"transcript_path\":\"$transcript\"}" \
+  | XDG_CACHE_HOME="$c/cache" WEAVE_STATUSLINE_URL="file://$upstream" \
+    bash "$c/cc.sh" >/dev/null 2>&1
+sleep 1
+check "hash mismatch keeps the installed statusline" "$(cat "$c/cc.sh")" "$before"
+if wait_for 10 grep -q 'sha256 mismatch' "$c/cache/weave-router/helper-update.log"; then
+  ok "hash mismatch logs a warning"
+else
+  no "hash mismatch logs a warning" "log containing sha256 mismatch" "$(cat "$c/cache/weave-router/helper-update.log" 2>/dev/null)"
+fi
+
+# Network failure keeps the old script.
+c="$work/int3"; mkdir -p "$c/cache"; make_installed "$c/cc.sh" stale
+set_self_sha256 "$c/cc.sh" "$(normalized_helper_sha256 "$upstream")"
+before="$(cat "$c/cc.sh")"
+echo "{\"model\":{\"id\":\"$STALE_MODEL\"},\"transcript_path\":\"$transcript\"}" \
+  | XDG_CACHE_HOME="$c/cache" WEAVE_STATUSLINE_URL="file://$work/no-such-statusline.sh" \
+    bash "$c/cc.sh" >/dev/null 2>&1
+sleep 1
+check "network failure keeps the installed statusline" "$(cat "$c/cc.sh")" "$before"
+
 # A missing transcript is normal on a fresh session.
 c="$work/c8"; mkdir -p "$c/cache"; make_installed "$c/cc.sh"
 echo "{\"model\":{\"id\":\"$STALE_MODEL\"}}" \
@@ -472,17 +535,36 @@ make_command_install() { # make_command_install <root> <cache_home> [scope_args]
 
 # WEAVE_STATUSLINE_UPDATE=0 is a master kill switch that covers this path too,
 # so these cases can't use it to isolate the wrapper refresh. Point the script's
-# own refresh at the same offline fixture instead — it lands as a content no-op.
+# own refresh at the installed copy (a content no-op) rather than $upstream —
+# otherwise a concurrent self-refresh would overwrite command-integrity hashes
+# this test just planted for a mutated wrapper.
 sync_commands() { # sync_commands <root> <cache_home> <commands_url_base>
   echo "{\"model\":{\"id\":\"$STALE_MODEL\"},\"transcript_path\":\"$transcript\"}" \
-    | XDG_CACHE_HOME="$2" WEAVE_STATUSLINE_URL="file://$upstream" WEAVE_COMMANDS_URL_BASE="$3" \
+    | XDG_CACHE_HOME="$2" WEAVE_STATUSLINE_URL="file://$1/.weave/cc-statusline.sh" \
+      WEAVE_COMMANDS_URL_BASE="$3" \
       bash "$1/.weave/cc-statusline.sh" >/dev/null 2>&1
+}
+
+# Rewrite one command's expected hash in an installed statusline so a mutated
+# file:// upstream can still pass the integrity gate (and so a wrong hash can
+# be planted for the mismatch case below).
+set_command_integrity_hash() { # set_command_integrity_hash <script> <name.md> <file>
+  local script="$1" name="$2" file="$3" hash tmp
+  hash="$(sha256sum "$file" | awk '{print $1}')"
+  tmp="$script.integrity.tmp"
+  awk -v name="$name" -v hash="$hash" '
+    /^# >>> weave-command-integrity >>>$/ { in_block = 1; print; next }
+    /^# <<< weave-command-integrity <<<$/ { in_block = 0; print; next }
+    in_block && $0 ~ ("^# " name "\t") { print "# " name "\t" hash; next }
+    { print }
+  ' "$script" >"$tmp" && mv "$tmp" "$script"
 }
 
 # An upstream wrapper change reaches an untouched install.
 c="$work/cmd1"; mkdir -p "$c/cache"; make_command_install "$c/root" "$c/cache"
 printf '%s\n' '---' 'description: refreshed fm.' '---' '' "/force-model \$ARGUMENTS" \
   >"$commands_upstream/fm.md"
+set_command_integrity_hash "$c/root/.weave/cc-statusline.sh" "fm.md" "$commands_upstream/fm.md"
 sync_commands "$c/root" "$c/cache" "file://$commands_upstream"
 if wait_for 20 grep -q 'refreshed fm.' "$c/root/.claude/commands/fm.md"; then
   ok "an upstream wrapper change reaches the install"
@@ -498,6 +580,7 @@ c="$work/cmd2"; mkdir -p "$c/cache"; make_command_install "$c/root" "$c/cache"
 printf '%s\n' 'MY OWN WRAPPER' >"$c/root/.claude/commands/rf.md"
 printf '%s\n' '---' 'description: refreshed rf.' '---' '' "/router-feedback \$ARGUMENTS" \
   >"$commands_upstream/rf.md"
+set_command_integrity_hash "$c/root/.weave/cc-statusline.sh" "rf.md" "$commands_upstream/rf.md"
 sync_commands "$c/root" "$c/cache" "file://$commands_upstream"
 sleep 1
 check "a user-edited wrapper is never overwritten" \
@@ -512,6 +595,7 @@ c="$work/cmd2b"; mkdir -p "$c/cache"; make_command_install "$c/root" "$c/cache"
 before="$(cat "$c/root/.claude/commands/fm.md")"
 printf '%s\n' '---' 'description: refreshed fm again.' '---' '' "/force-model \$ARGUMENTS" \
   >"$commands_upstream/fm.md"
+set_command_integrity_hash "$c/root/.weave/cc-statusline.sh" "fm.md" "$commands_upstream/fm.md"
 sync_commands "$c/root" "$c/cache" "file://$commands_upstream"
 sleep 1
 check "a git-tracked wrapper is never overwritten" \
@@ -525,6 +609,7 @@ make_command_install "$c/root" "$c/cache" " --scope project"
 printf '%s\n' '---' 'description: refreshed off.' 'allowed-tools: Bash(npx:*)' '---' '' \
   'Turn it off:' '' "\`npx @workweave/router off --claude{{SCOPE}}\`" \
   >"$commands_upstream/router-off.md"
+set_command_integrity_hash "$c/root/.weave/cc-statusline.sh" "router-off.md" "$commands_upstream/router-off.md"
 sync_commands "$c/root" "$c/cache" "file://$commands_upstream"
 if wait_for 20 grep -q 'refreshed off.' "$c/root/.claude/commands/router-off.md"; then
   check_contains "refreshed router-off keeps this install's scope" \
@@ -947,6 +1032,26 @@ if [ -f "$installer" ]; then
   else
     no "install.sh heredoc matches cc-statusline.sh" "locatable STATUSLINE_EOF markers" "not found"
   fi
+fi
+
+# The refresh pin and integrity digest must match the published package version
+# and the file on disk; an empty or stale stamp would fail closed for everyone.
+pkg_version="$(node -p "require('$script_dir/../npm/package.json').version" 2>/dev/null || true)"
+helper_ref="$(sed -n 's/^WEAVE_HELPER_REF="\(.*\)"/\1/p' "$statusline" | head -1)"
+self_sha="$(sed -n 's/^WEAVE_SELF_SHA256="\(.*\)"/\1/p' "$statusline" | head -1)"
+if [ -n "$pkg_version" ]; then
+  check "statusline pin matches package.json" "$helper_ref" "router-v${pkg_version}"
+fi
+if [ -n "$self_sha" ] && [ "$(normalized_helper_sha256 "$statusline")" = "$self_sha" ]; then
+  ok "statusline WEAVE_SELF_SHA256 matches the normalized file digest"
+else
+  no "statusline WEAVE_SELF_SHA256 matches the normalized file digest" \
+    "run install/scripts/stamp-helper-integrity.sh" "${self_sha:-empty}"
+fi
+if grep -q '^# fm.md	' "$statusline"; then
+  ok "statusline ships commented command integrity hashes"
+else
+  no "statusline ships commented command integrity hashes" "commented fm.md hash line" "missing"
 fi
 
 # The display-settings refresh carries the caller's identity headers so the

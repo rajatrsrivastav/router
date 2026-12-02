@@ -7,9 +7,24 @@
 const { copyFileSync, cpSync, chmodSync, existsSync, mkdirSync, readdirSync, lstatSync, realpathSync } = require("node:fs");
 const path = require("node:path");
 
+const { spawnSync } = require("node:child_process");
+
 const root = path.resolve(__dirname, "..");
 const installDir = path.resolve(root, "..");
 const repoRoot = path.resolve(installDir, "..");
+
+// Pin helper refresh URLs + SHA-256 constants to this package version before
+// packaging so a published tarball never ships floating-main updates.
+const stamp = spawnSync("bash", [path.join(installDir, "scripts", "stamp-helper-integrity.sh")], {
+  cwd: repoRoot,
+  encoding: "utf8",
+});
+if (stamp.status !== 0) {
+  process.stderr.write(stamp.stdout || "");
+  process.stderr.write(stamp.stderr || "");
+  throw new Error("stamp-helper-integrity.sh failed");
+}
+if (stamp.stdout) process.stdout.write(stamp.stdout);
 
 const files = ["install.sh", "uninstall.sh", "cc-statusline.sh", "codex-status.sh", "codex-toggle.sh", "registry.sh", "directives.tsv", "desktop-shim.js"];
 for (const f of files) {
