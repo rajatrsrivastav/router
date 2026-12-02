@@ -533,11 +533,17 @@ newer_helper="$work/newer-codex-status.sh"
 {
   printf '%s\n' '#!/usr/bin/env bash'
   printf '%s\n' '# <!-- weave-router managed codex status -->'
+  printf '%s\n' 'WEAVE_HELPER_REF="router-v0.2.39"'
+  printf '%s\n' 'WEAVE_SELF_SHA256='
   printf '%s\n' '# newer upstream copy'
   # The updater rejects anything under 1 KiB, so pad past that floor.
   awk 'BEGIN { while (i++ < 40) print "# padding padding padding padding padding padding" }'
   printf '%s\n' 'exit 0'
 } >"$newer_helper"
+newer_hash="$(sed 's/^WEAVE_SELF_SHA256=.*/WEAVE_SELF_SHA256=/' "$newer_helper" | sha256sum | awk '{print $1}')"
+sed -i "s/^WEAVE_SELF_SHA256=.*/WEAVE_SELF_SHA256=\"$newer_hash\"/" "$newer_helper"
+# The running helper checks its own expected hash against the download.
+sed -i "s/^WEAVE_SELF_SHA256=.*/WEAVE_SELF_SHA256=\"$newer_hash\"/" "$refresh_helper"
 
 run_refresh_turn() {
   printf '%s\n' '{"session_id":"session-refresh","model":"gpt-5.6-terra","last_assistant_message":"✦ **Weave Router** → claude-sonnet-5 · best pick"}' \
@@ -553,6 +559,43 @@ for _ in 1 2 3 4 5 6 7 8 9 10; do
 done
 cmp -s "$refresh_helper" "$newer_helper" || {
   echo "the hook did not pick up a newer helper" >&2
+  exit 1
+}
+
+# Hash mismatch must keep the installed helper and log a warning.
+mismatch_helper="$work/refresh-mismatch/weave-status.sh"
+mkdir -p "$(dirname "$mismatch_helper")"
+cp "$helper" "$mismatch_helper"
+chmod 700 "$mismatch_helper"
+sed -i 's/^WEAVE_SELF_SHA256=.*/WEAVE_SELF_SHA256="deadbeefdeadbeefdeadbeefdeadbeefdeadbeefdeadbeefdeadbeefdeadbeef"/' "$mismatch_helper"
+mismatch_before="$(cat "$mismatch_helper")"
+printf '%s\n' '{"session_id":"session-refresh-mismatch","model":"gpt-5.6-terra","last_assistant_message":"✦ **Weave Router** → claude-sonnet-5 · best pick"}' \
+  | HOME="$refresh_home" XDG_CACHE_HOME="$work/cache-refresh-mismatch" \
+    WEAVE_CODEX_STATUS_UPDATE=1 WEAVE_CODEX_STATUS_URL="file://$newer_helper" \
+    WEAVE_CODEX_STATUS_TITLE_FILE="$title_file" "$mismatch_helper" >/dev/null
+sleep 0.5
+[ "$(cat "$mismatch_helper")" = "$mismatch_before" ] || {
+  echo "hash mismatch still replaced the codex helper" >&2
+  exit 1
+}
+grep -q 'sha256 mismatch' "$work/cache-refresh-mismatch/weave-router/helper-update.log" || {
+  echo "hash mismatch did not log a warning" >&2
+  exit 1
+}
+
+# Network failure must keep the installed helper.
+netfail_helper="$work/refresh-netfail/weave-status.sh"
+mkdir -p "$(dirname "$netfail_helper")"
+cp "$helper" "$netfail_helper"
+chmod 700 "$netfail_helper"
+netfail_before="$(cat "$netfail_helper")"
+printf '%s\n' '{"session_id":"session-refresh-netfail","model":"gpt-5.6-terra","last_assistant_message":"✦ **Weave Router** → claude-sonnet-5 · best pick"}' \
+  | HOME="$refresh_home" XDG_CACHE_HOME="$work/cache-refresh-netfail" \
+    WEAVE_CODEX_STATUS_UPDATE=1 WEAVE_CODEX_STATUS_URL="file://$work/no-such-codex-status.sh" \
+    WEAVE_CODEX_STATUS_TITLE_FILE="$title_file" "$netfail_helper" >/dev/null
+sleep 0.5
+[ "$(cat "$netfail_helper")" = "$netfail_before" ] || {
+  echo "network failure still replaced the codex helper" >&2
   exit 1
 }
 

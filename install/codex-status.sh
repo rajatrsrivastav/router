@@ -20,18 +20,47 @@
 set -euo pipefail
 export PATH="$PATH:$HOME/.weave/bin"
 
+# Pin + integrity for background refreshes. install/scripts/stamp-helper-integrity.sh
+# rewrites these to match install/npm/package.json before publish. The default
+# refresh URL is the matching router-v* tag (not floating main). WEAVE_SELF_SHA256
+# is a normalized content hash; a mismatch keeps the installed copy and appends
+# a warning under the cache dir.
+WEAVE_HELPER_REF="router-v0.2.39"
+WEAVE_SELF_SHA256="f4939b373df02dc6541aa18f11b0dd37c69f92e09271e52d79de4a52f0b31cd4"
+
 # ---------- background self-refresh ----------
 #
 # Codex runs this helper on SessionStart and after every turn. Once per
 # interval, use that lifecycle as the update check so installed helpers pick
-# up router fixes without requiring the user to rerun the installer. The
-# download is detached and swapped atomically; the current hook always
-# finishes against the copy it started with.
+# up the pinned release copy without requiring the user to rerun the installer.
+# The download is detached, SHA-256 verified, and swapped atomically; the
+# current hook always finishes against the copy it started with.
 #
 # Set WEAVE_CODEX_STATUS_UPDATE=0 to disable it. Self-hosters can point
-# WEAVE_CODEX_STATUS_URL at their own helper source. The common
-# WEAVE_STATUSLINE_UPDATE and WEAVE_STATUSLINE_UPDATE_INTERVAL_DAYS variables
-# remain accepted as aliases for users who configure both clients together.
+# WEAVE_CODEX_STATUS_URL at their own helper source (set WEAVE_SELF_SHA256 to
+# that source's normalized hash). The common WEAVE_STATUSLINE_UPDATE and
+# WEAVE_STATUSLINE_UPDATE_INTERVAL_DAYS variables remain accepted as aliases
+# for users who configure both clients together.
+weave_sha256_stream() {
+  if command -v sha256sum >/dev/null 2>&1; then
+    sha256sum | awk '{print $1}'
+  else
+    shasum -a 256 | awk '{print $1}'
+  fi
+}
+
+weave_helper_sha256() {
+  sed 's/^WEAVE_SELF_SHA256=.*/WEAVE_SELF_SHA256=/' "$1" | weave_sha256_stream
+}
+
+weave_update_warn() {
+  local cache_dir="$1" msg="$2" log
+  log="$cache_dir/helper-update.log"
+  {
+    printf '%s %s\n' "$(date -u +%Y-%m-%dT%H:%M:%SZ 2>/dev/null || printf unknown)" "$msg"
+  } >>"$log" 2>/dev/null || true
+}
+
 weave_self_refresh() {
   # The published helper may predate classifier lifecycle forwarding. Do not
   # replace the hook implementation underneath an opted-in session.
@@ -71,7 +100,9 @@ weave_self_refresh() {
   # download. A failed download consumes the interval; the next hook retries.
   : >"$stamp" 2>/dev/null || return 0
 
-  local url="${WEAVE_CODEX_STATUS_URL:-https://raw.githubusercontent.com/weave-os/router/main/install/codex-status.sh}"
+  local helper_ref="${WEAVE_HELPER_REF:-router-v0.2.39}"
+  local expected_sha="${WEAVE_SELF_SHA256:-}"
+  local url="${WEAVE_CODEX_STATUS_URL:-https://raw.githubusercontent.com/weave-os/router/${helper_ref}/install/codex-status.sh}"
   local tmp="${self}.tmp.$$"
   (
     exec </dev/null
@@ -79,11 +110,20 @@ weave_self_refresh() {
        && [ -s "$tmp" ] \
        && head -n 1 "$tmp" | grep -q '^#!.*bash' \
        && [ "$(wc -c <"$tmp")" -ge 1024 ]; then
-      if cmp -s "$tmp" "$self"; then
+      if [ -z "$expected_sha" ]; then
+        weave_update_warn "$cache_dir" "refusing codex helper update from $url: missing WEAVE_SELF_SHA256"
         rm -f "$tmp"
       else
-        chmod 700 "$tmp" 2>/dev/null || true
-        mv "$tmp" "$self" 2>/dev/null || rm -f "$tmp"
+        actual_sha="$(weave_helper_sha256 "$tmp" 2>/dev/null || true)"
+        if [ "$actual_sha" != "$expected_sha" ]; then
+          weave_update_warn "$cache_dir" "refusing codex helper update from $url: sha256 mismatch (expected $expected_sha, got ${actual_sha:-empty})"
+          rm -f "$tmp"
+        elif cmp -s "$tmp" "$self"; then
+          rm -f "$tmp"
+        else
+          chmod 700 "$tmp" 2>/dev/null || true
+          mv "$tmp" "$self" 2>/dev/null || rm -f "$tmp"
+        fi
       fi
     else
       rm -f "$tmp"

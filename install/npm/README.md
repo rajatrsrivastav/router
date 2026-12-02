@@ -34,9 +34,10 @@ See the [VS Code setup guide](https://github.com/weave-os/router/blob/main/insta
 for custom profiles and self-hosted Routers.
 
 For Claude Code the installed statusline and `/force-model`, `/router-*` slash
-commands also refresh themselves in the background about once a week (never
-overwriting a wrapper you edited). Opt out with `WEAVE_STATUSLINE_UPDATE=0`, or
-just the commands with `WEAVE_COMMANDS_UPDATE=0`. Codex installs native `$` skills
+commands also refresh themselves in the background about once a week from the
+pinned `router-v*` tag that matches this package version, after a SHA-256 check
+(never overwriting a wrapper you edited). Opt out with `WEAVE_STATUSLINE_UPDATE=0`,
+or just the commands with `WEAVE_COMMANDS_UPDATE=0`. Codex installs native `$` skills
 plus managed `SessionStart`/`Stop` hooks: the latest routed model is reflected in
 the terminal title and a compact `Weave Router · …` status message is shown when
 the router reports a new route. Existing Codex hooks are preserved. OpenCode and pi

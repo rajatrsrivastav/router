@@ -581,34 +581,42 @@ endpoint in the tracked project settings is one you approved. If the endpoint
 was changed in the checkout, repeat it with `--base-url <url>` (or reinstall
 against that endpoint) before the update can send a local router key there.
 
-**Claude Code also refreshes itself.** `cc-statusline.sh` checks
-`raw.githubusercontent.com` for a newer copy of itself at most once every
+**Claude Code also refreshes itself.** `cc-statusline.sh` checks the pinned
+`router-v*` tag that matches the installed npm package version (not floating
+`main`) for a newer copy of itself at most once every
 `$WEAVE_STATUSLINE_UPDATE_INTERVAL_DAYS` (default 7) in a detached background
 fork, and on the same schedule refreshes the `.claude/commands/*.md` slash-command
-wrappers. Both swap only on a real content change, and a wrapper is replaced
-only when its bytes still match the last canonical copy — a wrapper you edited
-is never overwritten, and one you deleted is never resurrected. All state
-(stamps, baselines) lives under `${XDG_CACHE_HOME:-~/.cache}/weave-router/`, so
-nothing lands in a repo working tree.
+wrappers. A download is applied only when its SHA-256 matches the integrity
+hash shipped in the installed script; a mismatch or failed fetch keeps the
+existing file and appends a warning to
+`${XDG_CACHE_HOME:-~/.cache}/weave-router/helper-update.log`. Both swap only on
+a real content change, and a wrapper is replaced only when its bytes still
+match the last canonical copy — a wrapper you edited is never overwritten, and
+one you deleted is never resurrected. All state (stamps, baselines) lives under
+`${XDG_CACHE_HOME:-~/.cache}/weave-router/`, so nothing lands in a repo working
+tree. Re-run the installer (or `npx @weave-os/router update`) to pick up a newer
+package version and its matching pin/hashes.
 
 | Environment variable                       | Default | Effect                                                        |
 | ------------------------------------------ | ------- | ------------------------------------------------------------- |
 | `WEAVE_STATUSLINE_UPDATE=0`                 | on      | Disable every background network path in the statusline.       |
 | `WEAVE_COMMANDS_UPDATE=0`                   | on      | Disable only the slash-command refresh.                        |
 | `WEAVE_STATUSLINE_UPDATE_INTERVAL_DAYS`     | `7`     | How often either check may run.                                |
-| `WEAVE_STATUSLINE_URL`                      | GitHub raw | Source for the statusline (self-hosters who fork).          |
-| `WEAVE_COMMANDS_URL_BASE`                   | GitHub raw | Source directory for the slash-command wrappers.            |
+| `WEAVE_STATUSLINE_URL`                      | pinned tag | Source for the statusline (self-hosters who fork).           |
+| `WEAVE_COMMANDS_URL_BASE`                   | pinned tag | Source directory for the slash-command wrappers.             |
+| `WEAVE_SELF_SHA256`                         | stamped | Override the expected normalized helper hash (tests/forks).    |
 | `WEAVE_CODEX_STATUS_UPDATE=0`               | on      | Disable the Codex status helper's self-refresh.                |
 | `WEAVE_CODEX_STATUS_UPDATE_INTERVAL_DAYS`   | `7`     | How often the Codex helper may check for a new copy.           |
-| `WEAVE_CODEX_STATUS_URL`                    | GitHub raw | Source for the Codex status helper (self-hosters who fork). |
+| `WEAVE_CODEX_STATUS_URL`                    | pinned tag | Source for the Codex status helper (self-hosters who fork).  |
 
-**Codex refreshes itself too.** The status helper checks for a newer copy of
-itself on the same schedule and swaps it in atomically, so an install picks up
-router fixes without waiting for someone to remember to re-run the installer.
-The check runs only on a real lifecycle hook — never on the `off`/`on`/`status`
-toggles — in a detached fork, so no Codex turn blocks on it, and it skips the
-replacement when the bytes are unchanged. The `WEAVE_STATUSLINE_*` variables
-above are accepted as fallbacks for users who configure both clients together.
+**Codex refreshes itself too.** The status helper checks the same pinned release
+tag on the same schedule, verifies the SHA-256, and swaps it in atomically, so
+an install can self-heal to the known-good package copy without waiting for
+someone to remember to re-run the installer. The check runs only on a real
+lifecycle hook — never on the `off`/`on`/`status` toggles — in a detached fork,
+so no Codex turn blocks on it, and it skips the replacement when the bytes are
+unchanged or the hash does not match. The `WEAVE_STATUSLINE_*` variables above
+are accepted as fallbacks for users who configure both clients together.
 
 **Codex skill invocations are answered by the router.** `$fm`/`$force-model`, `$force-parent`,
 `$ufm`/`$unforce-model`, `$rf`/`$router-feedback`, `$router-session` and
